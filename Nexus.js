@@ -6,6 +6,7 @@
         window.plugin_export_magnet_ready = true;
 
         var torrentsCache = [];
+        var clickedTorrentCard = null;
 
         function collectTorrents(data) {
             try {
@@ -26,12 +27,10 @@
             } catch (e) {}
         }
 
-        // 1. Перехват jQuery.ajax
         $(document).ajaxSuccess(function (event, xhr) {
             collectTorrents(xhr.responseJSON || xhr.responseText);
         });
 
-        // 2. Безопасный перехват XMLHttpRequest (для повторных запросов парсера без перезагрузки)
         try {
             var origSend = XMLHttpRequest.prototype.send;
             XMLHttpRequest.prototype.send = function () {
@@ -46,25 +45,21 @@
             };
         } catch (e) {}
 
-        // 3. Безопасный перехват fetch
-        try {
-            if (window.fetch) {
-                var origFetch = window.fetch;
-                window.fetch = function () {
-                    return origFetch.apply(this, arguments).then(function (response) {
-                        try {
-                            var clone = response.clone();
-                            clone.text().then(function (text) {
-                                if (text && (text.indexOf('MagnetUri') !== -1 || text.indexOf('magnet:?') !== -1)) {
-                                    collectTorrents(text);
-                                }
-                            }).catch(function () {});
-                        } catch (e) {}
-                        return response;
-                    });
-                };
-            }
-        } catch (e) {}
+        // Очищаем выбранную карточку при смене экрана/фильма
+        if (window.Lampa && Lampa.Listener) {
+            Lampa.Listener.follow('activity', function (e) {
+                if (e.type === 'start' || e.type === 'destroy') {
+                    clickedTorrentCard = null;
+                }
+            });
+        }
+
+        // Жестко фиксируем ИМЕННО ТУ карточку, на которой кликнули мышью или нажали кнопку пульта
+        $(document).on('mousedown contextmenu hover:long hover:focus keydown', '.torrent-item', function (e) {
+            // Игнорируем события, если уже открыто боковое меню selectbox
+            if ($('.selectbox').length) return;
+            clickedTorrentCard = $(this);
+        });
 
         function getTorrServerUrl() {
             var url = Lampa.Storage.field('torrserver_url');
@@ -137,18 +132,6 @@
             });
         }
 
-        // Берем карточку строго из последнего (текущего) активного экрана .activity--active
-        function getActiveTorrentCard() {
-            var activeActivity = $('.activity--active').last();
-            if (activeActivity.length) {
-                var card = activeActivity.find('.torrent-item.focus').first();
-                if (!card.length) card = activeActivity.find('.torrent-item:hover').first();
-                if (!card.length) card = activeActivity.find('.selector.focus').first();
-                if (card.length) return card;
-            }
-            return $('.torrent-item.focus').last();
-        }
-
         function findTorrentForCard(card) {
             if (!card || !card.length) return null;
 
@@ -161,7 +144,7 @@
 
             var cleanCardTitle = rawTitle.replace(/\s+/g, ' ').toLowerCase();
 
-            // Ищем с конца массива (самые свежие раздачи)
+            // Ищем точное или частичное совпадение с конца списка загруженных раздач
             for (var i = torrentsCache.length - 1; i >= 0; i--) {
                 var t = torrentsCache[i];
                 var tTitle = (t.Title || t.title || '').replace(/\s+/g, ' ').toLowerCase();
@@ -186,8 +169,14 @@
             var firstItem = itemsContainer.find('.selectbox-item').first();
             if (!firstItem.length) return;
 
-            // Фиксируем карточку с текущего активного экрана в момент открытия меню
-            var currentCard = getActiveTorrentCard();
+            // Берем карточку, на которой кликнули, либо видимую карточку в фокусе
+            var currentCard = clickedTorrentCard;
+            if (!currentCard || !currentCard.length || !document.body.contains(currentCard[0])) {
+                currentCard = $('.torrent-item.focus').filter(function () {
+                    var rect = this.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0 && rect.top >= 0;
+                }).last();
+            }
 
             var newItem = firstItem.clone();
             newItem.addClass('custom-send-player-item').removeClass('focus');
@@ -206,9 +195,7 @@
 
                 Lampa.Select.close();
 
-                var targetCard = currentCard && currentCard.length ? currentCard : getActiveTorrentCard();
-                var matchedTorrent = findTorrentForCard(targetCard);
-
+                var matchedTorrent = findTorrentForCard(currentCard);
                 if (matchedTorrent && !matchedTorrent._notFoundTitle) {
                     sendMagnetAndPlay(matchedTorrent);
                 } else {
