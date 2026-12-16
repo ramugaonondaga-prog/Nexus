@@ -5,56 +5,60 @@
         if (window.plugin_export_magnet_ready) return;
         window.plugin_export_magnet_ready = true;
 
-        var currentTorrentsList = [];
-        var lastClickedIndex = -1;
-        var lastClickedTitle = '';
+        var interceptedMode = false;
+        var activeCardElement = null;
 
-        function updateTorrentsList(data) {
-            try {
-                var json = typeof data === 'string' ? JSON.parse(data) : data;
-                var list = null;
-                if (Array.isArray(json)) list = json;
-                else if (json && Array.isArray(json.Results)) list = json.Results;
-                else if (json && Array.isArray(json.results)) list = json.results;
-                else if (json && Array.isArray(json.torrents)) list = json.torrents;
-
-                if (list && list.length > 0) {
-                    var valid = list.filter(function (item) {
-                        return item && (item.MagnetUri || item.Link || item.magnet);
-                    });
-                    if (valid.length > 0) {
-                        currentTorrentsList = valid;
-                    }
+        // Перехватываем Lampa.Torrent.start — Lampa сама передает сюда реальный объект раздачи с MagnetUri!
+        if (window.Lampa && Lampa.Torrent && Lampa.Torrent.start) {
+            var origTorrentStart = Lampa.Torrent.start;
+            Lampa.Torrent.start = function (element, movie) {
+                if (interceptedMode) {
+                    interceptedMode = false;
+                    sendMagnetAndPlay(element);
+                    return;
                 }
-            } catch (e) {}
+                return origTorrentStart.apply(this, arguments);
+            };
         }
 
-        $(document).ajaxSuccess(function (event, xhr) {
-            updateTorrentsList(xhr.responseJSON || xhr.responseText);
-        });
-
-        try {
-            var origSend = XMLHttpRequest.prototype.send;
-            XMLHttpRequest.prototype.send = function () {
-                this.addEventListener('load', function () {
-                    try {
-                        if (this.responseText && (this.responseText.indexOf('MagnetUri') !== -1 || this.responseText.indexOf('magnet:?') !== -1)) {
-                            updateTorrentsList(this.responseText);
-                        }
-                    } catch (e) {}
-                });
-                return origSend.apply(this, arguments);
-            };
-        } catch (e) {}
-
+        // Запоминаем карточку, на которой вызвано меню
         $(document).on('mousedown contextmenu hover:long hover:focus keydown', '.torrent-item', function () {
             if ($('.selectbox').length) return;
-            var card = $(this);
-            var parent = card.parent();
-            lastClickedIndex = parent.children('.torrent-item').index(card);
-            lastClickedTitle = card.find('.torrent-item__title').text().trim();
+            activeCardElement = $(this);
         });
 
+        // Поиск magnet-ссылки напрямую в скрытых свойствах DOM-элемента карточки
+        function extractMagnetFromDOM(card) {
+            if (!card || !card.length) return null;
+            var el = card[0];
+
+            // 1. Проверяем jQuery data
+            var jqData = card.data();
+            if (jqData) {
+                for (var k in jqData) {
+                    var val = jqData[k];
+                    if (val && typeof val === 'object' && (val.MagnetUri || val.Link || val.magnet)) {
+                        return val;
+                    }
+                }
+            }
+
+            // 2. Проверяем собственные свойства DOM-узла (jQuery cache / custom props)
+            var keys = Object.keys(el);
+            for (var i = 0; i < keys.length; i++) {
+                var prop = el[keys[i]];
+                if (prop && typeof prop === 'object') {
+                    if (prop.MagnetUri || prop.Link || prop.magnet) return prop;
+                    for (var subKey in prop) {
+                        var subVal = prop[subKey];
+                        if (subVal && typeof subVal === 'object' && (subVal.MagnetUri || subVal.Link || subVal.magnet)) {
+                            return subVal;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
         function getTorrServerUrl() {
             var url = Lampa.Storage.field('torrserver_url');
             var use_two = Lampa.Storage.field('torrserver_use_link') === 'two';
@@ -83,18 +87,17 @@
                 return;
             }
 
-            var magnet = element.MagnetUri || element.Link || element.magnet;
+            var magnet = element.MagnetUri || element.Link || element.magnet || element.url;
             if (!magnet) {
                 Lampa.Noty.show('У этой раздачи не найдена magnet-ссылка');
                 return;
             }
 
-            var title = element.Title || element.title || lastClickedTitle || 'Плейлист TorrServer';
-            Lampa.Noty.show('Получение плейлиста: ' + title);
+            var title = element.Title || element.title || 'Плейлист TorrServer';
+            Lampa.Noty.show('Запуск: ' + title);
 
             var playlistUrl = tsUrl + '/stream/playlist.m3u?link=' + encodeURIComponent(magnet) + '&m3u&save=false&_t=' + Date.now();
 
-            // Скачиваем свежий текст M3U напрямую с TorrServer в обход кеша Lampa
             $.ajax({
                 url: playlistUrl,
                 type: 'GET',
@@ -106,7 +109,6 @@
                         return;
                     }
 
-                    // Создаем уникальный файл плейлиста в памяти и запускаем его в системном плеере (PotPlayer)
                     var blob = new Blob([m3uContent], { type: 'audio/x-mpegurl;charset=utf-8' });
                     var blobUrl = URL.createObjectURL(blob);
                     var a = document.createElement('a');
@@ -126,27 +128,6 @@
             });
         }
 
-        function resolveCurrentTorrent() {
-            if (!currentTorrentsList.length) return null;
-
-            if (lastClickedTitle) {
-                var clean = lastClickedTitle.replace(/\s+/g, ' ').toLowerCase();
-                for (var i = 0; i < currentTorrentsList.length; i++) {
-                    var t = currentTorrentsList[i];
-                    var tTitle = (t.Title || t.title || '').replace(/\s+/g, ' ').toLowerCase();
-                    if (tTitle && (tTitle === clean || tTitle.indexOf(clean) !== -1 || clean.indexOf(tTitle) !== -1)) {
-                        return t;
-                    }
-                }
-            }
-
-            if (lastClickedIndex >= 0 && currentTorrentsList[lastClickedIndex]) {
-                return currentTorrentsList[lastClickedIndex];
-            }
-
-            return currentTorrentsList[0];
-        }
-
         setInterval(function () {
             var selectBox = $('.selectbox');
             if (!selectBox.length) return;
@@ -159,6 +140,8 @@
 
             var firstItem = itemsContainer.find('.selectbox-item').first();
             if (!firstItem.length) return;
+
+            var cardToProcess = activeCardElement || $('.torrent-item.focus').last();
 
             var newItem = firstItem.clone();
             newItem.addClass('custom-send-player-item').removeClass('focus');
@@ -177,11 +160,22 @@
 
                 Lampa.Select.close();
 
-                var torrentObj = resolveCurrentTorrent();
-                if (torrentObj) {
-                    sendMagnetAndPlay(torrentObj);
+                // 1. Пробуем достать объект раздачи прямо из свойств карточки
+                var directObj = extractMagnetFromDOM(cardToProcess);
+                if (directObj) {
+                    sendMagnetAndPlay(directObj);
+                    return;
+                }
+
+                // 2. Если в свойствах нет — включаем перехват Lampa.Torrent.start и имитируем вход в карточку
+                if (cardToProcess && cardToProcess.length) {
+                    interceptedMode = true;
+                    cardToProcess.trigger('hover:enter');
+                    setTimeout(function () {
+                        interceptedMode = false;
+                    }, 1500);
                 } else {
-                    Lampa.Noty.show('Список раздач пуст');
+                    Lampa.Noty.show('Не удалось определить выбранную карточку');
                 }
             });
 
