@@ -34,7 +34,7 @@
             var tsUrl = getTorrServerUrl();
             var playlistUrl = tsUrl + '/stream/playlist.m3u?link=' + hash + '&m3u&_t=' + Date.now();
 
-            Lampa.Noty.show('Получение плейлиста: ' + (title || hash));
+            Lampa.Noty.show('Запуск плейлиста: ' + (title || hash));
 
             $.ajax({
                 url: playlistUrl,
@@ -43,7 +43,7 @@
                 timeout: 15000,
                 success: function (m3uContent) {
                     if (!m3uContent || m3uContent.indexOf('#EXTM3U') === -1) {
-                        Lampa.Noty.show('Пустой ответ плейлиста от TorrServer');
+                        Lampa.Noty.show('Пустой плейлист от TorrServer');
                         return;
                     }
 
@@ -66,34 +66,41 @@
             });
         }
 
-        // Перехватываем исходящие jQuery-запросы к TorrServer (/torrents), когда нажата наша кнопка
-        $.ajaxPrefilter(function (options, originalOptions, jqXHR) {
-            if (!interceptTorrServer) return;
+        // Перехватываем нативный XMLHttpRequest.send (через него работает Lampa.Torserver.add)
+        var origXHROpen = XMLHttpRequest.prototype.open;
+        var origXHRSend = XMLHttpRequest.prototype.send;
 
-            var tsUrl = getTorrServerUrl();
-            if (tsUrl && options.url && options.url.indexOf(tsUrl) === 0 && options.url.indexOf('/torrents') !== -1) {
+        XMLHttpRequest.prototype.open = function (method, url) {
+            this._reqUrl = url || '';
+            return origXHROpen.apply(this, arguments);
+        };
+
+        XMLHttpRequest.prototype.send = function (body) {
+            if (interceptTorrServer && this._reqUrl && this._reqUrl.indexOf('/torrents') !== -1 && typeof body === 'string') {
                 try {
-                    if (typeof options.data === 'string') {
-                        var body = JSON.parse(options.data);
-                        if (body && body.action === 'add' && body.link) {
-                            // Делаем торрент временным (без сохранения в базу TorrServer)
-                            body.save_to_db = false;
-                            options.data = JSON.stringify(body);
+                    var parsed = JSON.parse(body);
+                    if (parsed && parsed.action === 'add' && parsed.link) {
+                        // Подменяем save_to_db на false, чтобы торрент был временным
+                        parsed.save_to_db = false;
+                        body = JSON.stringify(parsed);
 
-                            interceptTorrServer = false;
-                            clearTimeout(interceptTimer);
+                        interceptTorrServer = false;
+                        clearTimeout(interceptTimer);
 
-                            jqXHR.done(function (res) {
-                                var data = typeof res === 'string' ? JSON.parse(res) : res;
-                                if (data && data.hash) {
-                                    downloadM3UByHash(data.hash, body.title);
+                        var torrentTitle = parsed.title || '';
+                        this.addEventListener('load', function () {
+                            try {
+                                var res = JSON.parse(this.responseText);
+                                if (res && res.hash) {
+                                    downloadM3UByHash(res.hash, torrentTitle);
                                 }
-                            });
-                        }
+                            } catch (err) {}
+                        });
                     }
                 } catch (e) {}
             }
-        });
+            return origXHRSend.call(this, body);
+        };
         setInterval(function () {
             var selectBox = $('.selectbox');
             if (!selectBox.length) return;
@@ -101,7 +108,6 @@
             var itemsContainer = selectBox.find('.selectbox__content, .scroll__body').first();
             if (!itemsContainer.length || itemsContainer.find('.custom-send-player-item').length) return;
 
-            // Ищем штатный пункт "Добавить в «Мои торренты»"
             var addTorrentsItem = null;
             itemsContainer.find('.selectbox-item').each(function () {
                 var txt = $(this).text();
@@ -127,13 +133,13 @@
                 e.preventDefault();
                 e.stopPropagation();
 
-                // Включаем перехват запроса на 5 секунд и вызываем штатный клик по "Добавить в Мои торренты"
                 interceptTorrServer = true;
                 clearTimeout(interceptTimer);
                 interceptTimer = setTimeout(function () {
                     interceptTorrServer = false;
                 }, 5000);
 
+                // Вызываем штатный пункт "Добавить в Мои торренты"
                 addTorrentsItem.trigger('hover:enter');
             });
 
