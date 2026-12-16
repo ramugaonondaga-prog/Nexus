@@ -26,9 +26,45 @@
             } catch (e) {}
         }
 
+        // 1. Перехват jQuery.ajax
         $(document).ajaxSuccess(function (event, xhr) {
             collectTorrents(xhr.responseJSON || xhr.responseText);
         });
+
+        // 2. Безопасный перехват XMLHttpRequest (для повторных запросов парсера без перезагрузки)
+        try {
+            var origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.send = function () {
+                this.addEventListener('load', function () {
+                    try {
+                        if (this.responseText && (this.responseText.indexOf('MagnetUri') !== -1 || this.responseText.indexOf('magnet:?') !== -1)) {
+                            collectTorrents(this.responseText);
+                        }
+                    } catch (e) {}
+                });
+                return origSend.apply(this, arguments);
+            };
+        } catch (e) {}
+
+        // 3. Безопасный перехват fetch
+        try {
+            if (window.fetch) {
+                var origFetch = window.fetch;
+                window.fetch = function () {
+                    return origFetch.apply(this, arguments).then(function (response) {
+                        try {
+                            var clone = response.clone();
+                            clone.text().then(function (text) {
+                                if (text && (text.indexOf('MagnetUri') !== -1 || text.indexOf('magnet:?') !== -1)) {
+                                    collectTorrents(text);
+                                }
+                            }).catch(function () {});
+                        } catch (e) {}
+                        return response;
+                    });
+                };
+            }
+        } catch (e) {}
 
         function getTorrServerUrl() {
             var url = Lampa.Storage.field('torrserver_url');
@@ -64,7 +100,7 @@
                 return;
             }
 
-            Lampa.Noty.show('Отправка в TorrServer: ' + (element.Title || element.title || ''));
+            Lampa.Noty.show('Отправка: ' + (element.Title || element.title || ''));
 
             var payload = {
                 action: 'add',
@@ -90,30 +126,27 @@
                     }
 
                     var playlistUrl = tsUrl + '/stream/playlist.m3u?link=' + hash + '&m3u';
-                    Lampa.Noty.show('Запуск плейлиста в плеере...');
-
                     Lampa.Player.play({
                         title: element.Title || element.title || 'Плейлист TorrServer',
                         url: playlistUrl
                     });
                 },
                 error: function (xhr, status) {
-                    Lampa.Noty.show('Ошибка подключения к TorrServer (' + status + ')');
+                    Lampa.Noty.show('Ошибка TorrServer (' + status + ')');
                 }
             });
         }
 
-        // Получаем карточку раздачи строго с ТЕКУЩЕГО активного экрана
+        // Берем карточку строго из последнего (текущего) активного экрана .activity--active
         function getActiveTorrentCard() {
-            var active = Lampa.Activity && Lampa.Activity.active();
-            if (active && active.activity && active.activity.render) {
-                var container = $(active.activity.render());
-                var card = container.find('.torrent-item.focus').first();
-                if (!card.length) card = container.find('.torrent-item:hover').first();
-                if (!card.length) card = container.find('.selector.focus').first();
+            var activeActivity = $('.activity--active').last();
+            if (activeActivity.length) {
+                var card = activeActivity.find('.torrent-item.focus').first();
+                if (!card.length) card = activeActivity.find('.torrent-item:hover').first();
+                if (!card.length) card = activeActivity.find('.selector.focus').first();
                 if (card.length) return card;
             }
-            return $('.torrent-item.focus:visible').first();
+            return $('.torrent-item.focus').last();
         }
 
         function findTorrentForCard(card) {
@@ -128,7 +161,7 @@
 
             var cleanCardTitle = rawTitle.replace(/\s+/g, ' ').toLowerCase();
 
-            // Ищем с конца массива (самые свежие раздачи текущего сериала/фильма)
+            // Ищем с конца массива (самые свежие раздачи)
             for (var i = torrentsCache.length - 1; i >= 0; i--) {
                 var t = torrentsCache[i];
                 var tTitle = (t.Title || t.title || '').replace(/\s+/g, ' ').toLowerCase();
@@ -153,7 +186,7 @@
             var firstItem = itemsContainer.find('.selectbox-item').first();
             if (!firstItem.length) return;
 
-            // Фиксируем активную карточку текущего экрана в момент открытия меню
+            // Фиксируем карточку с текущего активного экрана в момент открытия меню
             var currentCard = getActiveTorrentCard();
 
             var newItem = firstItem.clone();
@@ -199,4 +232,3 @@
         });
     }
 })();
-
