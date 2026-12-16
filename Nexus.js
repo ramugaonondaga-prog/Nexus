@@ -1,15 +1,24 @@
 (function () {
     'use strict';
 
+    if (window.Lampa && Lampa.Manifest) {
+        Lampa.Manifest.plugins = Lampa.Manifest.plugins || [];
+        Lampa.Manifest.plugins.push({
+            type: 'other',
+            version: '1.0.6',
+            name: 'ExportMagnet',
+            description: 'Отправка временного magnet в TorrServer и запуск плейлиста',
+            component: 'export_magnet'
+        });
+    }
+
     function startPlugin() {
         if (window.plugin_send_to_player_ready) return;
         window.plugin_send_to_player_ready = true;
 
-        // Хранилище всех загруженных раздач по их названию
         var torrentsCache = {};
 
-        // Перехватываем ответы jQuery.ajax, чтобы сохранить данные всех раздач из парсера (Jacred и др.)
-        $(document).ajaxSuccess(function (event, xhr, settings) {
+        $(document).ajaxSuccess(function (event, xhr) {
             try {
                 var json = xhr.responseJSON || JSON.parse(xhr.responseText);
                 var list = Array.isArray(json) ? json : (json && Array.isArray(json.Results) ? json.Results : null);
@@ -96,7 +105,6 @@
             });
         }
 
-        // Отслеживаем появление меню "Действие" прямо в DOM страницы
         var observer = new MutationObserver(function () {
             var selectBox = $('.selectbox');
             if (!selectBox.length) return;
@@ -104,15 +112,12 @@
             var itemsContainer = selectBox.find('.selectbox__content, .scroll__body').first();
             if (!itemsContainer.length || itemsContainer.find('.custom-send-player-item').length) return;
 
-            // Проверяем, что открыто именно меню действий торрента
             var menuText = itemsContainer.text();
             if (menuText.indexOf('Мои торренты') === -1 && menuText.indexOf('Пометить') === -1) return;
 
-            // Ищем выделенную раздачу на экране и её заголовок
             var focusedCard = $('.torrent-item.focus, .selector.focus').first();
             var cardTitle = focusedCard.find('.torrent-item__title').text().trim();
 
-            // Создаем новый пункт меню по шаблону существующего пункта
             var firstItem = itemsContainer.find('.selectbox-item').first();
             if (!firstItem.length) return;
 
@@ -127,14 +132,12 @@
                 newItem.append('<div class="selectbox-item__subtitle">Временный magnet в TorrServer → плейлист в плеер</div>');
             }
 
-            // Обработка нажатия (мышью или кнопкой ОК с пульта/клавиатуры)
             newItem.on('hover:enter click', function (e) {
                 e.preventDefault();
                 e.stopPropagation();
 
                 Lampa.Select.close();
 
-                // Ищем раздачу в кеше по точному или частичному совпадению заголовка
                 var matchedTorrent = torrentsCache[cardTitle];
                 if (!matchedTorrent && cardTitle) {
                     var keys = Object.keys(torrentsCache);
@@ -153,7 +156,6 @@
                 }
             });
 
-            // Вставляем пункт первым в меню и переинициализируем навигацию пульта
             itemsContainer.prepend(newItem);
             if (Lampa.Controller && Lampa.Controller.enabled().name === 'select') {
                 Lampa.Controller.collectionSet(itemsContainer);
@@ -171,4 +173,3 @@
         });
     }
 })();
-
