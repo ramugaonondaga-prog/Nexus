@@ -8,7 +8,6 @@
         var interceptedMode = false;
         var activeCardElement = null;
 
-        // Перехватываем Lampa.Torrent.start — Lampa сама передает сюда реальный объект раздачи с MagnetUri!
         if (window.Lampa && Lampa.Torrent && Lampa.Torrent.start) {
             var origTorrentStart = Lampa.Torrent.start;
             Lampa.Torrent.start = function (element, movie) {
@@ -21,18 +20,15 @@
             };
         }
 
-        // Запоминаем карточку, на которой вызвано меню
         $(document).on('mousedown contextmenu hover:long hover:focus keydown', '.torrent-item', function () {
             if ($('.selectbox').length) return;
             activeCardElement = $(this);
         });
 
-        // Поиск magnet-ссылки напрямую в скрытых свойствах DOM-элемента карточки
         function extractMagnetFromDOM(card) {
             if (!card || !card.length) return null;
             var el = card[0];
 
-            // 1. Проверяем jQuery data
             var jqData = card.data();
             if (jqData) {
                 for (var k in jqData) {
@@ -43,7 +39,6 @@
                 }
             }
 
-            // 2. Проверяем собственные свойства DOM-узла (jQuery cache / custom props)
             var keys = Object.keys(el);
             for (var i = 0; i < keys.length; i++) {
                 var prop = el[keys[i]];
@@ -70,8 +65,9 @@
             return url.replace(/\/+$/, '');
         }
 
-        function getAuthHeaders() {
+        function getAuthHeaders(isJson) {
             var headers = {};
+            if (isJson) headers['Content-Type'] = 'application/json';
             if (Lampa.Storage.field('torrserver_auth')) {
                 var login = Lampa.Storage.field('torrserver_login') || '';
                 var pass = Lampa.Storage.field('torrserver_password') || '';
@@ -94,36 +90,66 @@
             }
 
             var title = element.Title || element.title || 'Плейлист TorrServer';
-            Lampa.Noty.show('Запуск: ' + title);
+            Lampa.Noty.show('Загрузка метаданных в TorrServer: ' + title);
 
-            var playlistUrl = tsUrl + '/stream/playlist.m3u?link=' + encodeURIComponent(magnet) + '&m3u&save=false&_t=' + Date.now();
+            // Шаг 1: Добавляем временный торрент через POST, чтобы TorrServer загрузил список файлов и вернул hash
+            var payload = {
+                action: 'add',
+                link: magnet,
+                title: title,
+                poster: element.Poster || element.poster || '',
+                save_to_db: false
+            };
 
             $.ajax({
-                url: playlistUrl,
-                type: 'GET',
-                headers: getAuthHeaders(),
-                timeout: 20000,
-                success: function (m3uContent) {
-                    if (!m3uContent || m3uContent.indexOf('#EXTM3U') === -1) {
-                        Lampa.Noty.show('TorrServer вернул пустой плейлист');
+                url: tsUrl + '/torrents',
+                type: 'POST',
+                data: JSON.stringify(payload),
+                headers: getAuthHeaders(true),
+                timeout: 25000,
+                success: function (res) {
+                    var data = typeof res === 'string' ? JSON.parse(res) : res;
+                    var hash = data.hash;
+
+                    if (!hash) {
+                        Lampa.Noty.show('TorrServer не вернул хеш торрента');
                         return;
                     }
 
-                    var blob = new Blob([m3uContent], { type: 'audio/x-mpegurl;charset=utf-8' });
-                    var blobUrl = URL.createObjectURL(blob);
-                    var a = document.createElement('a');
-                    a.href = blobUrl;
-                    a.download = 'lampa_' + Date.now() + '.m3u';
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
+                    // Шаг 2: Забираем готовый M3U-плейлист по полученному hash
+                    var playlistUrl = tsUrl + '/stream/playlist.m3u?link=' + hash + '&m3u&_t=' + Date.now();
 
-                    setTimeout(function () {
-                        URL.revokeObjectURL(blobUrl);
-                    }, 10000);
+                    $.ajax({
+                        url: playlistUrl,
+                        type: 'GET',
+                        headers: getAuthHeaders(false),
+                        timeout: 15000,
+                        success: function (m3uContent) {
+                            if (!m3uContent || m3uContent.indexOf('#EXTINF') === -1) {
+                                Lampa.Noty.show('Список файлов ещё не прогрузился, попробуйте нажать ещё раз');
+                                return;
+                            }
+
+                            var blob = new Blob([m3uContent], { type: 'audio/x-mpegurl;charset=utf-8' });
+                            var blobUrl = URL.createObjectURL(blob);
+                            var a = document.createElement('a');
+                            a.href = blobUrl;
+                            a.download = 'lampa_' + Date.now() + '.m3u';
+                            document.body.appendChild(a);
+                            a.click();
+                            document.body.removeChild(a);
+
+                            setTimeout(function () {
+                                URL.revokeObjectURL(blobUrl);
+                            }, 10000);
+                        },
+                        error: function (xhr, status) {
+                            Lampa.Noty.show('Ошибка получения плейлиста (' + status + ')');
+                        }
+                    });
                 },
                 error: function (xhr, status) {
-                    Lampa.Noty.show('Ошибка TorrServer (' + status + ')');
+                    Lampa.Noty.show('Ошибка подключения к TorrServer (' + status + ')');
                 }
             });
         }
@@ -160,14 +186,12 @@
 
                 Lampa.Select.close();
 
-                // 1. Пробуем достать объект раздачи прямо из свойств карточки
                 var directObj = extractMagnetFromDOM(cardToProcess);
                 if (directObj) {
                     sendMagnetAndPlay(directObj);
                     return;
                 }
 
-                // 2. Если в свойствах нет — включаем перехват Lampa.Torrent.start и имитируем вход в карточку
                 if (cardToProcess && cardToProcess.length) {
                     interceptedMode = true;
                     cardToProcess.trigger('hover:enter');
