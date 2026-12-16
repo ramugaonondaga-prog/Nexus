@@ -5,7 +5,7 @@
         Lampa.Manifest.plugins = Lampa.Manifest.plugins || [];
         Lampa.Manifest.plugins.push({
             type: 'other',
-            version: '1.0.8',
+            version: '1.0.9',
             name: 'ExportMagnet',
             description: 'Отправка временного magnet в TorrServer и запуск плейлиста',
             component: 'export_magnet'
@@ -19,30 +19,53 @@
         var torrentsCache = [];
         var lastFocusedCard = null;
 
-        // Безопасный сбор раздач через jQuery ajaxSuccess и Lampa.Listener
-        $(document).ajaxSuccess(function (event, xhr) {
+        function extractTorrentsFromData(data) {
             try {
-                var json = xhr.responseJSON || JSON.parse(xhr.responseText);
-                var list = Array.isArray(json) ? json : (json && Array.isArray(json.Results) ? json.Results : null);
+                var json = typeof data === 'string' ? JSON.parse(data) : data;
+                var list = null;
+                if (Array.isArray(json)) list = json;
+                else if (json && Array.isArray(json.Results)) list = json.Results;
+                else if (json && Array.isArray(json.results)) list = json.results;
+                else if (json && Array.isArray(json.torrents)) list = json.torrents;
+
                 if (list) {
                     list.forEach(function (item) {
-                        if (item && (item.MagnetUri || item.Link || item.magnet)) {
+                        if (item && (item.MagnetUri || item.Link || item.magnet || item.url)) {
                             torrentsCache.push(item);
                         }
                     });
                 }
             } catch (e) {}
-        });
+        }
 
-        Lampa.Listener.follow('torrent', function (e) {
-            if (e.type === 'render' && e.item && e.element) {
-                $(e.element).data('lampa_torrent_obj', e.item);
-                torrentsCache.push(e.item);
-            }
+        // Перехват Lampa.Reguest (используется в стандартном модуле и в freebie.tom.ru/torrents.js)
+        if (window.Lampa && Lampa.Reguest) {
+            var origSilent = Lampa.Reguest.prototype.silent;
+            Lampa.Reguest.prototype.silent = function (url, oncomplite, onerror, post, params) {
+                var wrappedSuccess = function (data) {
+                    extractTorrentsFromData(data);
+                    if (typeof oncomplite === 'function') oncomplite.apply(this, arguments);
+                };
+                return origSilent.call(this, url, wrappedSuccess, onerror, post, params);
+            };
+
+            var origNative = Lampa.Reguest.prototype.native;
+            Lampa.Reguest.prototype.native = function (url, oncomplite, onerror, post, params) {
+                var wrappedSuccess = function (data) {
+                    extractTorrentsFromData(data);
+                    if (typeof oncomplite === 'function') oncomplite.apply(this, arguments);
+                };
+                return origNative.call(this, url, wrappedSuccess, onerror, post, params);
+            };
+        }
+
+        // Дополнительный перехват jQuery.ajax
+        $(document).ajaxSuccess(function (event, xhr) {
+            extractTorrentsFromData(xhr.responseJSON || xhr.responseText);
         });
 
         // Запоминаем карточку раздачи при наведении фокуса или мыши
-        $(document).on('hover:focus mouseenter mousedown', '.torrent-item, .selector', function () {
+        $(document).on('hover:focus mouseenter mousedown keydown', '.torrent-item, .selector', function () {
             var el = $(this);
             if (el.hasClass('torrent-item') || el.find('.torrent-item__title').length) {
                 lastFocusedCard = el;
@@ -123,24 +146,18 @@
         }
 
         function findTorrentForCard(card) {
-            if (!card || !card.length) return null;
+            var target = card && card.length ? card : $('.torrent-item.focus').first();
+            if (!target.length) return null;
 
-            // 1. Проверяем привязанные к элементу данные
-            var directData = card.data('lampa_torrent_obj') || card.data('item') || card.data('json');
-            if (directData && (directData.MagnetUri || directData.Link || directData.magnet)) {
-                return directData;
-            }
-
-            // 2. Извлекаем название раздачи из карточки
-            var rawTitle = card.find('.torrent-item__title').text().trim();
+            // Извлекаем название раздачи из карточки
+            var rawTitle = target.find('.torrent-item__title').text().trim();
             if (!rawTitle) {
-                var lines = card.text().split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+                var lines = target.text().split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
                 rawTitle = lines[0] || '';
             }
 
             if (!rawTitle) return null;
 
-            // 3. Ищем в кеше по названию
             var cleanCardTitle = rawTitle.replace(/\s+/g, ' ').toLowerCase();
             for (var i = torrentsCache.length - 1; i >= 0; i--) {
                 var t = torrentsCache[i];
@@ -150,23 +167,26 @@
                 }
             }
 
-            return { _notFoundTitle: rawTitle };
+            return { _notFoundTitle: rawTitle, _cacheCount: torrentsCache.length };
         }
 
-        var observer = new MutationObserver(function () {
+        // Регулярная проверка открытого меню "Действие" (устойчива к перерисовке списка)
+        setInterval(function () {
             var selectBox = $('.selectbox');
             if (!selectBox.length) return;
 
             var itemsContainer = selectBox.find('.selectbox__content, .scroll__body').first();
-            if (!itemsContainer.length || itemsContainer.find('.custom-send-player-item').length) return;
+            if (!itemsContainer.length) return;
+
+            if (itemsContainer.find('.custom-send-player-item').length) return;
 
             var menuText = itemsContainer.text();
             if (menuText.indexOf('Мои торренты') === -1 && menuText.indexOf('Пометить') === -1) return;
 
-            var currentCard = lastFocusedCard || $('.torrent-item.focus').first();
-
             var firstItem = itemsContainer.find('.selectbox-item').first();
             if (!firstItem.length) return;
+
+            var currentCard = lastFocusedCard || $('.torrent-item.focus').first();
 
             var newItem = firstItem.clone();
             newItem.addClass('custom-send-player-item').removeClass('focus');
@@ -189,8 +209,8 @@
                 if (matchedTorrent && !matchedTorrent._notFoundTitle) {
                     sendMagnetAndPlay(matchedTorrent);
                 } else {
-                    var name = (matchedTorrent && matchedTorrent._notFoundTitle) || 'неизвестно';
-                    Lampa.Noty.show('Не найдена magnet-ссылка для: ' + name);
+                    var info = matchedTorrent ? (matchedTorrent._notFoundTitle + ' (в кеше: ' + matchedTorrent._cacheCount + ')') : 'карточка не найдена';
+                    Lampa.Noty.show('Не найдена magnet: ' + info);
                 }
             });
 
@@ -199,9 +219,7 @@
                 Lampa.Controller.collectionSet(itemsContainer);
                 Lampa.Controller.collectionFocus(newItem[0], itemsContainer);
             }
-        });
-
-        observer.observe(document.body, { childList: true, subtree: true });
+        }, 250);
     }
 
     if (window.appready) startPlugin();
