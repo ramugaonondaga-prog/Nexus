@@ -56,7 +56,10 @@
 
         $(document).on('mousedown contextmenu hover:long hover:focus keydown', '.torrent-item', function () {
             if ($('.selectbox').length) return;
-            clickedTorrentCard = $(this);
+            var rect = this.getBoundingClientRect();
+            if (rect.left >= 0 && rect.left < window.innerWidth) {
+                clickedTorrentCard = $(this);
+            }
         });
         function getTorrServerUrl() {
             var url = Lampa.Storage.field('torrserver_url');
@@ -195,12 +198,20 @@
             var firstItem = itemsContainer.find('.selectbox-item').first();
             if (!firstItem.length) return;
 
+            // Ищем карточку строго в видимой области экрана по осям X и Y (отсекаем уехавшие влево экраны)
             var currentCard = $('.torrent-item.focus').filter(function () {
                 var rect = this.getBoundingClientRect();
-                return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.top < window.innerHeight;
+                return rect.width > 0 && rect.height > 0 &&
+                       rect.left >= 0 && rect.left < window.innerWidth &&
+                       rect.top >= 0 && rect.top < window.innerHeight;
             }).last();
 
-            if (!currentCard.length) currentCard = clickedTorrentCard;
+            if (!currentCard.length && clickedTorrentCard && clickedTorrentCard.length) {
+                var cRect = clickedTorrentCard[0].getBoundingClientRect();
+                if (cRect.left >= 0 && cRect.left < window.innerWidth) {
+                    currentCard = clickedTorrentCard;
+                }
+            }
 
             var newItem = firstItem.clone();
             newItem.addClass('custom-send-player-item').removeClass('focus');
@@ -243,4 +254,3 @@
         });
     }
 })();
-
