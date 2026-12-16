@@ -23,7 +23,6 @@
                         return item && (item.MagnetUri || item.Link || item.magnet);
                     });
                     if (valid.length > 0) {
-                        // Полностью перезаписываем список — старый сериал стирается из памяти!
                         currentTorrentsList = valid;
                     }
                 }
@@ -48,7 +47,6 @@
             };
         } catch (e) {}
 
-        // Запоминаем индекс и заголовок карточки в момент наведения/нажатия
         $(document).on('mousedown contextmenu hover:long hover:focus keydown', '.torrent-item', function () {
             if ($('.selectbox').length) return;
             var card = $(this);
@@ -68,6 +66,16 @@
             return url.replace(/\/+$/, '');
         }
 
+        function getAuthHeaders() {
+            var headers = {};
+            if (Lampa.Storage.field('torrserver_auth')) {
+                var login = Lampa.Storage.field('torrserver_login') || '';
+                var pass = Lampa.Storage.field('torrserver_password') || '';
+                headers['Authorization'] = 'Basic ' + btoa(login + ':' + pass);
+            }
+            return headers;
+        }
+
         function sendMagnetAndPlay(element) {
             var tsUrl = getTorrServerUrl();
             if (!tsUrl) {
@@ -82,21 +90,45 @@
             }
 
             var title = element.Title || element.title || lastClickedTitle || 'Плейлист TorrServer';
-            Lampa.Noty.show('Запуск: ' + title);
+            Lampa.Noty.show('Получение плейлиста: ' + title);
 
-            // Прямая ссылка на M3U-плейлист TorrServer для временного magnet без сохранения в БД
             var playlistUrl = tsUrl + '/stream/playlist.m3u?link=' + encodeURIComponent(magnet) + '&m3u&save=false&_t=' + Date.now();
 
-            Lampa.Player.play({
-                title: title,
-                url: playlistUrl
+            // Скачиваем свежий текст M3U напрямую с TorrServer в обход кеша Lampa
+            $.ajax({
+                url: playlistUrl,
+                type: 'GET',
+                headers: getAuthHeaders(),
+                timeout: 20000,
+                success: function (m3uContent) {
+                    if (!m3uContent || m3uContent.indexOf('#EXTM3U') === -1) {
+                        Lampa.Noty.show('TorrServer вернул пустой плейлист');
+                        return;
+                    }
+
+                    // Создаем уникальный файл плейлиста в памяти и запускаем его в системном плеере (PotPlayer)
+                    var blob = new Blob([m3uContent], { type: 'audio/x-mpegurl;charset=utf-8' });
+                    var blobUrl = URL.createObjectURL(blob);
+                    var a = document.createElement('a');
+                    a.href = blobUrl;
+                    a.download = 'lampa_' + Date.now() + '.m3u';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+
+                    setTimeout(function () {
+                        URL.revokeObjectURL(blobUrl);
+                    }, 10000);
+                },
+                error: function (xhr, status) {
+                    Lampa.Noty.show('Ошибка TorrServer (' + status + ')');
+                }
             });
         }
 
         function resolveCurrentTorrent() {
             if (!currentTorrentsList.length) return null;
 
-            // 1. Сначала пробуем найти точное совпадение по заголовку карточки
             if (lastClickedTitle) {
                 var clean = lastClickedTitle.replace(/\s+/g, ' ').toLowerCase();
                 for (var i = 0; i < currentTorrentsList.length; i++) {
@@ -108,7 +140,6 @@
                 }
             }
 
-            // 2. Если заголовки отличаются из-за форматирования плагина — берем по порядковому индексу карточки в списке
             if (lastClickedIndex >= 0 && currentTorrentsList[lastClickedIndex]) {
                 return currentTorrentsList[lastClickedIndex];
             }
